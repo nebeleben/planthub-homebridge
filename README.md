@@ -6,7 +6,7 @@ when a plant needs water. Everything stays on your network.
 
 ## Requirements
 
-- A PlantHub hub with firmware **newer than v1.0.0**.
+- A PlantHub hub with firmware **v1.1.0 or newer**.
 - Homebridge 2.x on Node.js 22, 24 or 26, or Homebridge 1.8 on Node.js 22.
 
 ## Set up
