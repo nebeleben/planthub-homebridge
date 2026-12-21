@@ -7,7 +7,7 @@ when a plant needs water. Everything stays on your network.
 ## Requirements
 
 - A PlantHub hub with firmware **newer than v1.0.0**.
-- Homebridge 1.8 or 2.x on Node.js 22, 24 or 26.
+- Homebridge 2.x on Node.js 22, 24 or 26, or Homebridge 1.8 on Node.js 22.
 
 ## Set up
 
@@ -57,7 +57,8 @@ notifications for this sensor in the Home app.
 ## Good to know
 
 - Deleting a plant on the hub removes it from Home after 3 polls. A hub that is
-  only offline never removes anything.
+  only offline never removes anything. After deleting the very last plant, remove
+  it from the cached accessories in the Homebridge settings yourself.
 - Renaming the hub, or giving it a new address, keeps rooms and automations.
 - One hub per Homebridge. Plants heard by the hub's extra nodes are included.
 

@@ -21,17 +21,22 @@ export function platformSuite(HomebridgeAPI: new () => unknown): void {
     readonly api = new HomebridgeAPI() as unknown as API & { signalFinished(): void; signalShutdown(): void };
     readonly accessories: PlatformAccessory[] = [];
     readonly log: string[] = [];
+    private disk: unknown[] = [];   // Homebridge saves on each of the three calls below
     readonly platform: PlantHubPlatform;
 
     constructor(config: Record<string, unknown> = {}, cached: PlatformAccessory[] = []) {
       const on = this.api.on.bind(this.api) as unknown as (e: string, f: (a: PlatformAccessory[]) => void) => void;
-      on('registerPlatformAccessories', (a) => this.accessories.push(...a));
-      on('unregisterPlatformAccessories', (a) => a.forEach((x) => this.accessories.splice(this.accessories.indexOf(x), 1)));
+      on('registerPlatformAccessories', (a) => { this.accessories.push(...a); this.save(); });
+      on('unregisterPlatformAccessories', (a) => {
+        a.forEach((x) => this.accessories.splice(this.accessories.indexOf(x), 1)); this.save();
+      });
+      on('updatePlatformAccessories', () => this.save());
       const write = (level: string) => (m: string) => { if (level !== 'debug') this.log.push(`${level}: ${m}`); };
       const log = { info: write('info'), warn: write('warn'), error: write('error'), debug: write('debug') } as unknown as Logging;
       const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
       this.platform = new PlantHubPlatform(log, { platform: 'PlantHub', host: address, ...config }, this.api);
       for (const a of cached) { this.accessories.push(a); this.platform.configureAccessory(a); }
+      this.save();
       homes.push(this);
     }
 
@@ -49,13 +54,21 @@ export function platformSuite(HomebridgeAPI: new () => unknown): void {
       return this.plant(plant).getService(this.api.hap.Service[service]) !== undefined;
     }
 
+    private save() {
+      const Accessory = this.api.platformAccessory;
+      this.disk = this.accessories.map((a) => JSON.parse(JSON.stringify(Accessory.serialize(a))));
+    }
+
     /** Homebridge restarts: accessories go through its cache file and come back. */
     restart(config: Record<string, unknown> = {}): Home {
+      this.save();
+      return this.powerCut(config);
+    }
+
+    /** Like restart(), but nothing gets saved on the way out. */
+    powerCut(config: Record<string, unknown> = {}): Home {
       this.api.signalShutdown();
-      const Accessory = this.api.platformAccessory;
-      const cached = this.accessories.map((a) =>
-        Accessory.deserialize(JSON.parse(JSON.stringify(Accessory.serialize(a)))) as PlatformAccessory);
-      return new Home(config, cached);
+      return new Home(config, this.disk.map((d) => this.api.platformAccessory.deserialize(d as never) as PlatformAccessory));
     }
   }
 
@@ -124,6 +137,16 @@ export function platformSuite(HomebridgeAPI: new () => unknown): void {
       expect(label.value).toBe('My label');
     });
 
+    it('keeps the labels right when a plant is renamed before and after a restart', async () => {
+      const first = new Home(); await first.platform.start();
+      hub.plants = [{ ...BASIL, name: 'Thyme' }]; await first.platform.poll();
+      const home = first.restart();
+      hub.plants = [{ ...BASIL, name: 'Mint' }]; await home.platform.start();
+      const { Service, Characteristic } = home.api.hap;
+      expect(home.plant('Mint').getService(Service.HumiditySensor)!.getCharacteristic(Characteristic.ConfiguredName).value)
+        .toBe('Mint moisture');
+    });
+
     it('removes a deleted plant after 3 polls', async () => {
       hub.plants = [BASIL, FICUS];
       const home = new Home(); await home.platform.start();
@@ -135,7 +158,76 @@ export function platformSuite(HomebridgeAPI: new () => unknown): void {
     });
   });
 
+  describe('after a power cut', () => {
+    // A sensor that comes back as a new one loses its automations in Home.
+    it('all sensors are still there before the first poll', async () => {
+      const alerts = [{ plant: 'Basil', below: 25 }];
+      const first = new Home({ alerts }); await first.platform.start();
+      expect(first.powerCut({ alerts }).has('Basil', 'HumiditySensor')).toBe(true);
+      hub.plants = [{ ...BASIL, battery: 80 }]; await first.platform.poll();
+      const home = first.powerCut({ alerts });
+      expect(home.has('Basil', 'Battery')).toBe(true);
+      expect(home.has('Basil', 'ContactSensor')).toBe(true);
+    });
+
+    it('a dry plant is still dry', async () => {
+      const alerts = [{ plant: 'Basil', below: 25 }];
+      const first = new Home({ alerts }); await first.platform.start();
+      hub.plants = [{ ...BASIL, moisture: 24 }]; await first.platform.poll();
+      hub.plants = [{ ...BASIL, moisture: 26 }];
+      const home = first.powerCut({ alerts }); await home.platform.start();
+      expect(await home.alert()).toBe('open');
+    });
+
+    it('but values alone are not saved every minute, to spare SD cards', async () => {
+      const home = new Home(); await home.platform.start();
+      let saves = 0;
+      (home.api as unknown as { on(e: string, f: () => void): void }).on('updatePlatformAccessories', () => saves++);
+      hub.plants = [{ ...BASIL, moisture: 41, temp: 20 }]; await home.platform.poll();
+      expect(saves).toBe(0);
+    });
+  });
+
   describe('No Response instead of old numbers', () => {
+    it.each(['', 'my hub'])('when the hub address is "%s"', async (host) => {
+      const first = new Home(); await first.platform.start();
+      const home = first.restart({ host }); await home.platform.start();
+      await expect(home.moisture()).rejects.toBeDefined();
+    });
+
+    it('after a start, until the hub has answered', async () => {
+      const first = new Home(); await first.platform.start();
+      const home = first.restart();
+      await expect(home.moisture()).rejects.toBeDefined();
+      await home.platform.start();
+      expect(await home.moisture()).toBe(40);
+    });
+
+    it('for all plants, without removing them, when the hub suddenly lists none', async () => {
+      const home = new Home(); await home.platform.start();
+      hub.plants = [];
+      for (let i = 0; i < 6; i++) await home.platform.poll();
+      expect(home.accessories).toHaveLength(1);
+      await expect(home.moisture()).rejects.toBeDefined();
+      expect(home.log.filter((l) => l.startsWith('error'))).toHaveLength(1);
+    });
+
+    it('for a plant that fails, while the others go on', async () => {
+      hub.plants = [BASIL, FICUS];
+      const home = new Home(); await home.platform.start();
+      const { Service } = home.api.hap;
+      const broken = home.plant('Basil'); const getService = broken.getService.bind(broken);
+      let fail = true;
+      broken.getService = ((s: never) => { if (fail && (s as unknown) === Service.AccessoryInformation) throw new Error('boom'); return getService(s); }) as never;
+      hub.plants = [BASIL, { ...FICUS, moisture: 5 }];
+      await home.platform.poll(); await home.platform.poll();
+      expect(await home.moisture('Ficus')).toBe(5);
+      await expect(home.moisture('Basil')).rejects.toBeDefined();
+      expect(home.log.filter((l) => l.includes('boom'))).toHaveLength(1);
+      fail = false; await home.platform.poll();
+      expect(await home.moisture('Basil')).toBe(40);
+    });
+
     it('for a stale reading, until a new one arrives', async () => {
       const home = new Home(); await home.platform.start();
       hub.plants = [{ ...BASIL, stale: true }]; await home.platform.poll();
@@ -227,6 +319,20 @@ export function platformSuite(HomebridgeAPI: new () => unknown): void {
       await home.platform.poll();
       expect(home.has('Kitchen herb', 'ContactSensor')).toBe(false);
       expect(home.has('Basil', 'ContactSensor')).toBe(true);
+    });
+
+    it('uses a changed limit right away', async () => {
+      const first = new Home({ alerts: [{ plant: 'Basil', below: 45 }] }); await first.platform.start();
+      expect(await first.alert()).toBe('open');                              // 40 %
+      const home = first.restart({ alerts: [{ plant: 'Basil', below: 38 }] }); await home.platform.start();
+      expect(await home.alert()).toBe('closed');
+    });
+
+    it('for "3" goes to the plant named 3, not also to number 3', async () => {
+      hub.plants = [{ ...BASIL, name: '3' }, { ...FICUS, id: 3 }];
+      const home = new Home({ alerts: [{ plant: '3', below: 25 }] }); await home.platform.start();
+      expect(home.has('3', 'ContactSensor')).toBe(true);
+      expect(home.has('Ficus', 'ContactSensor')).toBe(false);
     });
 
     it('says once when an alert matches no plant', async () => {

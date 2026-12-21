@@ -25,11 +25,12 @@ describe('validateConfig', () => {
     expect(check({ host: '192.168.1.5:8080' }).config).toMatchObject({ host: '192.168.1.5', port: 8080 });
   });
 
-  it('rejects an address that is not one', () => {
-    const { config, warnings } = check({ host: 'my hub' });
-    expect(config).toBeNull();
-    expect(warnings[0]).toContain('my hub');
-  });
+  it.each(['my hub', '192.168.1', 'http//192.168.1.5', 'http://', '192.168.1.5:99999', '[fe80::1]', 'fe80::1'])(
+    'rejects "%s" and says so', (host) => {
+      const { config, warnings } = check({ host });
+      expect(config).toBeNull();
+      expect(warnings[0]).toContain(host);
+    });
 
   it('keeps the poll interval between 10 seconds and 1 hour', () => {
     expect(check({ host: 'h', pollInterval: 1 }).config?.pollIntervalMs).toBe(10_000);
@@ -49,20 +50,20 @@ describe('validateConfig', () => {
 
 describe('alertFor', () => {
   const alerts = [{ plant: 'monstera', below: 25 }, { plant: '3', below: 30 }, { plant: 'Plant 7', below: 40 }];
+  const plants = [{ id: 1, name: 'Monstera' }, { id: 2, name: 'Basil' }, { id: 3, name: 'Ficus' }, { id: 7, name: '' }];
+  const limit = (list: typeof alerts, id: number, all = plants) => alertFor(list, all.find((p) => p.id === id)!, all)?.below;
 
-  it('finds a plant by name, whatever the case', () => {
-    expect(alertFor(alerts, { id: 1, name: 'Monstera' })?.below).toBe(25);
+  it('finds a plant by name, whatever the case', () => expect(limit(alerts, 1)).toBe(25));
+  it('finds a plant by number', () => expect(limit(alerts, 3)).toBe(30));
+  it('finds an unnamed plant by the name the hub shows', () => expect(limit(alerts, 7)).toBe(40));
+  it('is undefined for a plant without an alert', () => expect(limit(alerts, 2)).toBeUndefined());
+  it('prefers the alert with the name over the one with the number', () => {
+    expect(limit([{ plant: '3', below: 30 }, { plant: 'Ficus', below: 10 }], 3)).toBe(10);
   });
-  it('finds a plant by number, and an unnamed one by the name the hub shows', () => {
-    expect(alertFor(alerts, { id: 3, name: 'Ficus' })?.below).toBe(30);
-    expect(alertFor(alerts, { id: 7, name: '' })?.below).toBe(40);
-  });
-  it('prefers the name when another plant is called like a number', () => {
-    const both = [{ plant: '3', below: 30 }, { plant: 'Ficus', below: 10 }];
-    expect(alertFor(both, { id: 3, name: 'Ficus' })?.below).toBe(10);
-  });
-  it('is undefined for a plant without an alert', () => {
-    expect(alertFor(alerts, { id: 2, name: 'Basil' })).toBeUndefined();
+  it('takes "3" as a number only if no plant is called that', () => {
+    const all = [...plants, { id: 9, name: '3' }];
+    expect(limit(alerts, 9, all)).toBe(30);
+    expect(limit(alerts, 3, all)).toBeUndefined();
   });
 });
 
@@ -86,6 +87,7 @@ describe('names', () => {
     expect(homeKitName('Basil', 'Plant 4')).toBe('Basil');
     expect(homeKitName('🌿 Mom\u2019s "Ficus"!', 'Plant 4')).toBe('Mom\u2019s Ficus');
     expect(homeKitName('Büro-Efeu (Süd)', 'Plant 4')).toBe('Büro-Efeu (Süd');
+    expect(homeKitName('Cafe\u0301', 'Plant 4')).toBe('Café');       // e + separate accent
     expect(homeKitName('🌿🌿', 'Plant 4')).toBe('Plant 4');
   });
 });

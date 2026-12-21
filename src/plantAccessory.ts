@@ -7,9 +7,11 @@ import { displayName, homeKitName } from './names.js';
 export interface PlantContext {
   hubId: string;
   plantId: number;
+  name?: string;                             // as last seen on the hub, cleaned for HomeKit
   values: Partial<Record<Metric, number>>;   // the last known ones
   dry: boolean;
   alertPlant?: string;                       // the alert setting this plant is bound to
+  alertBelow?: number;                       // the limit `dry` was decided with
 }
 
 type Metric = 'moisture' | 'temp' | 'lux' | 'battery';
@@ -29,7 +31,7 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 
 /** Shows one plant as a HomeKit accessory. */
 export class PlantAccessory {
-  private available = true;
+  private available = false;   // until the hub has answered
   private readonly displays: Record<Metric, Display[]>;
   private readonly alertDisplay: Display;
   private readonly handled = new Set<Characteristic>();
@@ -59,7 +61,11 @@ export class PlantAccessory {
 
   get context(): PlantContext { return this.accessory.context; }
 
-  update(plant: Plant, alert: AlertConfig | undefined, hubVersion: string): void {
+  /** Returns whether Homebridge must save the accessory now. If it lost a sensor
+   *  in a power cut, the sensor would come back as a new one, without the user's
+   *  automations. Values alone aren't worth a write to the SD card. */
+  update(plant: Plant, alert: AlertConfig | undefined, hubVersion: string): boolean {
+    const before = this.savedState();
     this.rename(homeKitName(displayName(plant), `Plant ${plant.id}`));
     this.describe(hubVersion);
 
@@ -68,13 +74,26 @@ export class PlantAccessory {
       const value = plant[metric];
       if (value !== null) values[metric] = value;
     }
-    this.context.alertPlant = alert?.plant;
-    if (!alert) this.context.dry = false;
-    else if (!plant.stale && plant.moisture !== null) {
-      this.context.dry = isDry(this.context.dry, plant.moisture, alert.below);
-    }
+    this.updateAlert(plant, alert);
     this.available = !plant.stale;
     this.show();
+    return this.savedState() !== before;
+  }
+
+  private updateAlert(plant: Plant, alert: AlertConfig | undefined): void {
+    this.context.alertPlant = alert?.plant;
+    if (!alert) {
+      this.context.dry = false;
+    } else if (!plant.stale && plant.moisture !== null) {
+      const wasDry = this.context.dry && this.context.alertBelow === alert.below;
+      this.context.dry = isDry(wasDry, plant.moisture, alert.below);
+      this.context.alertBelow = alert.below;
+    }
+  }
+
+  private savedState(): string {
+    const { values: _, ...context } = this.context;
+    return JSON.stringify([context, this.accessory.services.map((s) => s.UUID)]);
   }
 
   /** Home shows "No Response" until the next update(). */
@@ -126,8 +145,9 @@ export class PlantAccessory {
 
   /** Follows a rename on the hub, but leaves names alone that were changed in Home. */
   private rename(name: string): void {
-    const old = this.accessory.displayName;
-    if (name === old) return;
+    const old = this.context.name;
+    this.context.name = name;
+    if (name === this.accessory.displayName) return;
     const { ConfiguredName } = this.api.hap.Characteristic;
     for (const { service: type, label } of [...Object.values(this.displays).flat(), this.alertDisplay]) {
       const configured = this.accessory.getService(type)?.getCharacteristic(ConfiguredName);
@@ -135,7 +155,6 @@ export class PlantAccessory {
     }
     if (typeof this.accessory.updateDisplayName === 'function') this.accessory.updateDisplayName(name);
     else (this.accessory as { displayName: string }).displayName = name;   // Homebridge 1.x
-    this.api.updatePlatformAccessories([this.accessory]);
   }
 
   private describe(hubVersion: string): void {

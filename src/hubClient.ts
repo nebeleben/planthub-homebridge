@@ -13,8 +13,9 @@ export interface Plant {
 export interface HubReading { hubId: string; version: string; plants: Plant[] }
 
 /** unreachable: no complete answer. outdated: a hub, but firmware without
- *  hub_id/stale. invalid: something answered that isn't a hub. */
-export type HubErrorKind = 'unreachable' | 'outdated' | 'invalid';
+ *  hub_id/stale. invalid: something answered that isn't a hub. empty: a hub
+ *  that lists no plants although it had some. */
+export type HubErrorKind = 'unreachable' | 'outdated' | 'invalid' | 'empty';
 
 export class HubError extends Error {
   constructor(readonly kind: HubErrorKind, message: string) { super(message); }
@@ -71,6 +72,10 @@ export class HubClient {
         });
       });
       req.on('error', (e) => reject(unreachable(e)));
+      req.on('upgrade', (_res, socket) => {
+        socket.destroy();
+        reject(new HubError('invalid', 'the device at this address is not a PlantHub'));
+      });
     });
   }
 }

@@ -9,6 +9,7 @@ export function displayName(plant: PlantName): string {
  *  start and end with a letter or number. */
 export function homeKitName(name: string, fallback: string): string {
   return name
+    .normalize('NFC')   // letter and accent as one character
     .replace(/[^\p{L}\p{N}\p{Zs}\u2019'&!._:;()/,-]/gu, '')
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || fallback;
 }

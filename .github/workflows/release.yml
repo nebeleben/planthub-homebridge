@@ -6,10 +6,9 @@ on:
   push:
     tags: ['v*']
 permissions:
-  contents: write   # the GitHub release
-  id-token: write   # npm trusted publishing
+  contents: read
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,11 +17,37 @@ jobs:
           node-version: 24
       - name: Tag must match package.json
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
-      - run: npm install -g npm@latest
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm publish --access public
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: homebridge-planthub-*.tgz
+          if-no-files-found: error
+  # Separate, so no dependency's code ever runs with the right to publish.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the GitHub release
+      id-token: write   # npm trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24   # its npm is new enough for trusted publishing (11.5)
+      - name: Publish, unless this version was published by hand (the first one)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$(npm view "homebridge-planthub@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "$VERSION is already on npm"
+          else
+            npm publish "./homebridge-planthub-$VERSION.tgz" --access public
+          fi
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

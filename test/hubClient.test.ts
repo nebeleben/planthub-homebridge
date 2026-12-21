@@ -80,6 +80,12 @@ describe('HubClient', () => {
     expect((await failure(await hub(json(STATUS, { plants: [{ name: 'x', stale: false }] })))).kind).toBe('invalid');
   });
 
+  it('gives up on a device that wants to switch protocols', async () => {
+    const client = await hub(() => undefined, 300);
+    server!.on('connection', (s) => s.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n'));
+    expect((await failure(client)).kind).toBe('invalid');
+  });
+
   it('stops reading an endless answer', async () => {
     const client = await hub((_req, res) => { res.end('x'.repeat(300_000)); });
     expect((await failure(client)).kind).toBe('invalid');

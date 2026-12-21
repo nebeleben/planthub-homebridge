@@ -34,10 +34,10 @@
     "url": "https://github.com/nebeleben/planthub-homebridge/issues"
   },
   "scripts": {
+    "prepack": "npm run build",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "typecheck": "tsc -p tsconfig.test.json",
-    "test": "vitest run",
-    "prepublishOnly": "npm run build"
+    "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

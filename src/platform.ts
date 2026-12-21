@@ -14,7 +14,8 @@ export class PlantHubPlatform implements DynamicPlatformPlugin {
   private client?: HubClient;
   private hubId?: string;             // the hub that answered last
   private tracker = new PlantTracker([]);
-  private lastProblem?: string;       // already logged
+  private lastProblem?: string;       // the kind already logged
+  private readonly brokenPlants = new Set<number>();             // already logged
   private timer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -54,28 +55,48 @@ export class PlantHubPlatform implements DynamicPlatformPlugin {
   }
 
   private onReading(reading: HubReading): void {
+    if (reading.hubId !== this.hubId) this.switchHub(reading.hubId);
+    if (reading.plants.length === 0 && [...this.plants.values()].some((p) => p.context.hubId === this.hubId)) {
+      // Looks the same as a hub that can't read its storage, so nothing gets removed.
+      throw new HubError('empty', 'it lists no plants any more. If you deleted the last one on purpose, remove it '
+        + 'from the cached accessories in the Homebridge settings');
+    }
     if (this.lastProblem) this.log.info('The hub answers again.');
     this.lastProblem = undefined;
-    if (reading.hubId !== this.hubId) this.switchHub(reading.hubId);
 
     const removed = this.tracker.onReading(reading.plants.map((p) => p.id));
     removed.forEach((id) => this.remove(id));
 
-    for (const plant of reading.plants) {
-      const accessory = this.plants.get(this.uuid(plant.id)) ?? this.add(plant);
-      accessory?.update(plant, this.alertOf(plant, accessory, reading.plants), reading.version);
-    }
+    for (const plant of reading.plants) this.showPlant(plant, reading);
     this.warnUnusedAlerts(reading.plants);
+  }
+
+  /** A problem with one plant must not stop the others. */
+  private showPlant(plant: Plant, reading: HubReading): void {
+    const known = this.plants.get(this.uuid(plant.id));
+    try {
+      const accessory = known ?? this.create(plant);
+      if (!accessory) return;
+      const changed = accessory.update(plant, this.alertOf(plant, accessory, reading.plants), reading.version);
+      if (!known) this.register(accessory);   // complete, as Homebridge saves it right away
+      else if (changed) this.api.updatePlatformAccessories([accessory.accessory]);
+      this.brokenPlants.delete(plant.id);
+    } catch (e) {
+      known?.setUnavailable();
+      if (!this.brokenPlants.has(plant.id)) this.log.error(`Can't show ${displayName(plant)}: ${String(e)}`);
+      this.brokenPlants.add(plant.id);
+    }
   }
 
   private onFailure(e: unknown): void {
     const problem = e instanceof Error ? e.message : String(e);
     if (this.tracker.onFailure()) {
       this.plants.forEach((p) => p.setUnavailable());
-      if (problem !== this.lastProblem) {
-        const level = e instanceof HubError && e.kind === 'unreachable' ? 'warn' : 'error';
+      const kind = e instanceof HubError ? e.kind : 'internal';
+      if (kind !== this.lastProblem) {
+        const level = kind === 'unreachable' ? 'warn' : 'error';
         this.log[level](`Can't read the hub at ${this.config!.host}: ${problem}`);
-        this.lastProblem = problem;
+        this.lastProblem = kind;
       }
     } else {
       this.log.debug(`poll failed: ${problem}`);
@@ -100,16 +121,18 @@ export class PlantHubPlatform implements DynamicPlatformPlugin {
   }
 
   /** Undefined while the plant has no values: there would be nothing to show. */
-  private add(plant: Plant): PlantAccessory | undefined {
+  private create(plant: Plant): PlantAccessory | undefined {
     if ([plant.moisture, plant.temp, plant.lux, plant.battery].every((v) => v === null)) return undefined;
     const name = homeKitName(displayName(plant), `Plant ${plant.id}`);
     const accessory = new this.api.platformAccessory<PlantContext>(name, this.uuid(plant.id));
     accessory.context = { hubId: this.hubId!, plantId: plant.id, values: {}, dry: false };
-    const added = new PlantAccessory(this.api, accessory);
-    this.plants.set(accessory.UUID, added);
-    this.log.info(`Adding ${name}`);
-    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
-    return added;
+    return new PlantAccessory(this.api, accessory);
+  }
+
+  private register(plant: PlantAccessory): void {
+    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [plant.accessory]);
+    this.plants.set(plant.accessory.UUID, plant);
+    this.log.info(`Added ${plant.accessory.displayName}`);
   }
 
   private remove(plantId: number): void {
@@ -122,15 +145,15 @@ export class PlantHubPlatform implements DynamicPlatformPlugin {
 
   /** The plant's alert. One set by name keeps working after a rename on the
    *  hub, as long as no other plant has the old name. */
-  private alertOf(plant: Plant, accessory: PlantAccessory | undefined, all: Plant[]): AlertConfig | undefined {
-    const bound = accessory?.context.alertPlant;
-    return alertFor(this.config!.alerts, plant)
-      ?? this.config!.alerts.find((a) => a.plant === bound && !all.some((p) => alertFor([a], p)));
+  private alertOf(plant: Plant, accessory: PlantAccessory, all: Plant[]): AlertConfig | undefined {
+    const bound = accessory.context.alertPlant;
+    return alertFor(this.config!.alerts, plant, all)
+      ?? this.config!.alerts.find((a) => a.plant === bound && !all.some((p) => alertFor([a], p, all)));
   }
 
   private warnUnusedAlerts(all: Plant[]): void {
     for (const alert of this.config!.alerts) {
-      const used = all.some((p) => alertFor([alert], p))
+      const used = all.some((p) => alertFor([alert], p, all))
         || [...this.plants.values()].some((p) => p.context.alertPlant === alert.plant);
       if (used || this.warnedAlerts.has(alert.plant)) continue;
       this.warnedAlerts.add(alert.plant);
