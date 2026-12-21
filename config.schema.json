@@ -1,0 +1,50 @@
+{
+  "pluginAlias": "PlantHub",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Shows the plants of your PlantHub in Apple Home. Enter the hub's address; every plant then appears by itself.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": { "title": "Name", "type": "string", "default": "PlantHub" },
+      "host": {
+        "title": "Hub address",
+        "type": "string",
+        "required": true,
+        "placeholder": "192.168.1.20",
+        "description": "The IP address or name you open in the browser to see your hub."
+      },
+      "alerts": {
+        "title": "Needs-water alerts",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "plant": {
+              "title": "Plant",
+              "type": "string",
+              "required": true,
+              "placeholder": "Monstera",
+              "description": "Its name or number on the hub."
+            },
+            "below": {
+              "title": "Alert below this soil moisture (%)",
+              "type": "integer",
+              "required": true,
+              "default": 20,
+              "minimum": 1,
+              "maximum": 95
+            }
+          }
+        }
+      },
+      "pollInterval": {
+        "title": "Ask the hub every … seconds",
+        "type": "integer",
+        "default": 60,
+        "minimum": 10,
+        "maximum": 3600
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+# Runs on the PUBLIC repo when the mirror pushes a tag vX.Y.Z. Publishes to npm by
+# trusted publishing (OIDC, no token): set up on npmjs.com for this repository and
+# this file name. No registry-url on setup-node: it would break tokenless publishing.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write   # the GitHub release
+  id-token: write   # npm trusted publishing
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Tag must match package.json
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm publish --access public
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
