@@ -1,7 +1,7 @@
 {
   "name": "homebridge-planthub",
   "displayName": "PlantHub",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Homebridge plugin for PlantHub: soil moisture, temperature, light and battery of every plant in Apple Home, with an optional \"needs water\" alert. Local network only.",
   "license": "Apache-2.0",
   "type": "module",
